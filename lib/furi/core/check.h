@@ -82,10 +82,10 @@ FURI_NORETURN void __furi_halt_implementation(void);
         }                       \
     } while(0)
 #else
-#define __furi_assert(__e, __m) \
-    do {                        \
-        ((void)(__e));          \
-        ((void)(__m));          \
+#define __furi_assert(__e, __m)  \
+    do {                         \
+        ((void)sizeof(!!(__e))); \
+        ((void)sizeof(!!(__m))); \
     } while(0)
 #endif
 
