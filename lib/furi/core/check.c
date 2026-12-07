@@ -187,7 +187,8 @@ FURI_NORETURN void __furi_halt_implementation(void) {
     // Check if debug enabled by DAP
     // https://developer.arm.com/documentation/ddi0403/d/Debug-Architecture/ARMv7-M-Debug/Debug-register-support-in-the-SCS/Debug-Halting-Control-and-Status-Register--DHCSR?lang=en
     bool debug = CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk;
-    furi_log_putu32(debug);
 
+    furi_hal_debug_enable();
+    RESTORE_REGISTERS_AND_HALT_MCU(debug);
     __builtin_unreachable();
 }
