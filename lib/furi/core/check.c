@@ -122,6 +122,8 @@ FURI_WEAK bool furi_crash_handler(bool debug) {
 FURI_NORETURN void __furi_crash_implementation(void) {
     __disable_irq();
     GET_MESSAGE_AND_STORE_REGISTERS();
+    // After the capture: a call clobbers r0-r3, r12 and lr
+    furi_log_enter_crash_mode();
 
     bool isr = FURI_IS_IRQ_MODE();
 
@@ -171,6 +173,8 @@ FURI_NORETURN void __furi_crash_implementation(void) {
 FURI_NORETURN void __furi_halt_implementation(void) {
     __disable_irq();
     GET_MESSAGE_AND_STORE_REGISTERS();
+    // After the capture: a call clobbers r0-r3, r12 and lr
+    furi_log_enter_crash_mode();
 
     bool isr = FURI_IS_IRQ_MODE();
 
