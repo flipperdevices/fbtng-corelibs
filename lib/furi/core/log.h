@@ -72,6 +72,14 @@ bool furi_log_remove_handler(FuriLogHandler handler);
  */
 void furi_log_tx(const uint8_t* data, size_t size);
 
+/** Print without the log lock from now on.
+ *
+ * For crash reports: with interrupts off, a task holding the lock can never release it.
+ * Call with interrupts off, after any register capture; no blocking log handler may be
+ * registered, and no other core may be running code.
+ */
+void furi_log_enter_crash_mode(void);
+
 /** Transmit data through log IO callbacks
  *
  * @param[in]  data  The data, null-terminated C-string

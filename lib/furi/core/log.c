@@ -18,6 +18,40 @@ typedef struct {
 
 static FuriLogParams furi_log = {0};
 
+// One way, set by a crash: from then on no line waits for, or is dropped by, the lock
+static volatile bool furi_log_crash_mode = false;
+
+void furi_log_enter_crash_mode(void) {
+    furi_log_crash_mode = true;
+}
+
+typedef enum {
+    FuriLogLockNone, // nothing to release
+    FuriLogLockHeld, // release when the line is out
+    FuriLogLockContended, // the line must be dropped
+} FuriLogLockState;
+
+static FuriLogLockState furi_log_lock(void) {
+    // A terminal report interleaves rather than loses lines: its holder cannot release
+    if(furi_log_crash_mode) {
+        return FuriLogLockNone;
+    }
+
+    // An ISR cannot wait: drop the line rather than clobber a buffer
+    if(FURI_IS_ISR()) {
+        return furi_mutex_get_owner(furi_log.mutex) ? FuriLogLockContended : FuriLogLockNone;
+    }
+
+    furi_check(furi_mutex_acquire(furi_log.mutex, FuriWaitForever) == FuriStatusOk);
+    return FuriLogLockHeld;
+}
+
+static void furi_log_unlock(FuriLogLockState state) {
+    if(state == FuriLogLockHeld) {
+        furi_mutex_release(furi_log.mutex);
+    }
+}
+
 typedef struct {
     const char* str;
     FuriLogLevel level;
@@ -88,10 +122,9 @@ bool furi_log_remove_handler(FuriLogHandler handler) {
 }
 
 void furi_log_tx(const uint8_t* data, size_t size) {
-    if(!FURI_IS_ISR()) {
-        furi_check(furi_mutex_acquire(furi_log.mutex, FuriWaitForever) == FuriStatusOk);
-    } else {
-        if(furi_mutex_get_owner(furi_log.mutex)) return;
+    const FuriLogLockState lock = furi_log_lock();
+    if(lock == FuriLogLockContended) {
+        return;
     }
 
     FuriLogHandlersList_it_t it;
@@ -101,7 +134,7 @@ void furi_log_tx(const uint8_t* data, size_t size) {
         FuriLogHandlersList_next(it);
     }
 
-    if(!FURI_IS_ISR()) furi_mutex_release(furi_log.mutex);
+    furi_log_unlock(lock);
 }
 
 void furi_log_puts(const char* data) {
@@ -122,82 +155,76 @@ void furi_log_puthex32(uint32_t data) {
 }
 
 void furi_log_print_format(FuriLogLevel level, const char* tag, const char* format, ...) {
-    do {
-        if(level > furi_log.log_level) {
-            break;
-        }
+    if(level > furi_log.log_level) {
+        return;
+    }
 
-        if(!FURI_IS_ISR()) {
-            furi_check(furi_mutex_acquire(furi_log.mutex, FuriWaitForever) == FuriStatusOk);
-        } else {
-            if(furi_mutex_get_owner(furi_log.mutex)) break;
-        }
+    const FuriLogLockState lock = furi_log_lock();
+    if(lock == FuriLogLockContended) {
+        return;
+    }
 
-        const char* color = _FURI_LOG_CLR_RESET;
-        const char* log_letter = " ";
-        switch(level) {
-        case FuriLogLevelError:
-            color = _FURI_LOG_CLR_E;
-            log_letter = "E";
-            break;
-        case FuriLogLevelWarn:
-            color = _FURI_LOG_CLR_W;
-            log_letter = "W";
-            break;
-        case FuriLogLevelInfo:
-            color = _FURI_LOG_CLR_I;
-            log_letter = "I";
-            break;
-        case FuriLogLevelDebug:
-            color = _FURI_LOG_CLR_D;
-            log_letter = "D";
-            break;
-        case FuriLogLevelTrace:
-            color = _FURI_LOG_CLR_T;
-            log_letter = "T";
-            break;
-        default:
-            break;
-        }
+    const char* color = _FURI_LOG_CLR_RESET;
+    const char* log_letter = " ";
+    switch(level) {
+    case FuriLogLevelError:
+        color = _FURI_LOG_CLR_E;
+        log_letter = "E";
+        break;
+    case FuriLogLevelWarn:
+        color = _FURI_LOG_CLR_W;
+        log_letter = "W";
+        break;
+    case FuriLogLevelInfo:
+        color = _FURI_LOG_CLR_I;
+        log_letter = "I";
+        break;
+    case FuriLogLevelDebug:
+        color = _FURI_LOG_CLR_D;
+        log_letter = "D";
+        break;
+    case FuriLogLevelTrace:
+        color = _FURI_LOG_CLR_T;
+        log_letter = "T";
+        break;
+    default:
+        break;
+    }
 
-        // Timestamp
-        snprintf(furi_log.buffer, FURI_LOG_BUFFER_SIZE, "%lu %s[%s][%s] " _FURI_LOG_CLR_RESET, furi_get_tick(), color, log_letter, tag);
-        furi_log_puts(furi_log.buffer);
+    // Timestamp
+    snprintf(furi_log.buffer, FURI_LOG_BUFFER_SIZE, "%lu %s[%s][%s] " _FURI_LOG_CLR_RESET, furi_get_tick(), color, log_letter, tag);
+    furi_log_puts(furi_log.buffer);
 
-        va_list args;
-        va_start(args, format);
-        vsnprintf(furi_log.buffer, FURI_LOG_BUFFER_SIZE, format, args);
-        va_end(args);
+    va_list args;
+    va_start(args, format);
+    vsnprintf(furi_log.buffer, FURI_LOG_BUFFER_SIZE, format, args);
+    va_end(args);
 
-        furi_log_puts(furi_log.buffer);
+    furi_log_puts(furi_log.buffer);
 
-        furi_log_puts("\r\n");
+    furi_log_puts("\r\n");
 
-        if(!FURI_IS_ISR()) furi_mutex_release(furi_log.mutex);
-    } while(0);
+    furi_log_unlock(lock);
 }
 
 void furi_log_print_raw_format(FuriLogLevel level, const char* format, ...) {
-    do {
-        if(level > furi_log.log_level) {
-            break;
-        }
+    if(level > furi_log.log_level) {
+        return;
+    }
 
-        if(!FURI_IS_ISR()) {
-            furi_check(furi_mutex_acquire(furi_log.mutex, FuriWaitForever) == FuriStatusOk);
-        } else {
-            if(furi_mutex_get_owner(furi_log.mutex)) break;
-        }
+    const FuriLogLockState lock = furi_log_lock();
+    if(lock == FuriLogLockContended) {
+        return;
+    }
 
-        va_list args;
-        va_start(args, format);
-        vsnprintf(furi_log.buffer, FURI_LOG_BUFFER_SIZE, format, args);
-        va_end(args);
+    va_list args;
+    va_start(args, format);
+    vsnprintf(furi_log.buffer, FURI_LOG_BUFFER_SIZE, format, args);
+    va_end(args);
 
-        furi_log_puts(furi_log.buffer);
+    furi_log_puts(furi_log.buffer);
 
-        if(!FURI_IS_ISR()) furi_mutex_release(furi_log.mutex);
-    } while(0);
+    furi_log_unlock(lock);
 }
 
 void furi_log_set_level(FuriLogLevel level) {
