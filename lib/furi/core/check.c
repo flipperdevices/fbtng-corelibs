@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static volatile bool furi_is_crashed = false;
 static const char* volatile __furi_check_message = NULL;
 static volatile uint32_t __furi_check_registers[13] = {0};
 
@@ -120,6 +121,12 @@ FURI_WEAK bool furi_crash_handler(bool debug) {
 }
 
 FURI_NORETURN void __furi_crash_implementation(void) {
+    if(furi_is_crashed) {
+        // we crashed inside the crash handler
+        while(1);
+    }
+    furi_is_crashed = true;
+
     __disable_irq();
     GET_MESSAGE_AND_STORE_REGISTERS();
     // After the capture: a call clobbers r0-r3, r12 and lr
