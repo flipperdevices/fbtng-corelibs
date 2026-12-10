@@ -99,6 +99,8 @@ void cli_shell_completions_fill_variants(CliShellCompletions* completions) {
     if(segment.type == CliShellCompletionSegmentTypeCommand) {
         for(size_t i = 0; i < CLI_SHELL_INTERNAL_REGISTRY_CNT; i++) {
             CliRegistry* registry = completions->registries[i];
+            if(!registry) continue;
+
             cli_registry_lock(registry);
             CliCommandDict_t* commands = cli_registry_get_commands(registry);
             for

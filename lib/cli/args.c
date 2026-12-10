@@ -1,6 +1,6 @@
 #include "args.h"
 #include <toolbox/hex.h>
-#include <toolbox/strint.h>
+#include <strint/strint.h>
 
 size_t args_get_first_word_length(FuriString* args) {
     size_t ws = furi_string_search_char(args, ' ');

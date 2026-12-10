@@ -283,24 +283,22 @@ static void cli_shell_api_request(FuriEventLoopObject* object, void* context) {
     api_lock_unlock(request.api_lock);
 }
 
-static void
-    cli_shell_process_parser_result(CliShell* shell, CliAnsiParserResult parse_result) {
-    if(!parse_result.is_done) return;
-    CliKeyCombo key_combo = parse_result.result;
-    if(key_combo.key == CliKeyUnrecognized) return;
+static void cli_shell_process_key_combos(CliShell* shell) {
+    CliKeyCombo key_combo;
+    while(cli_ansi_parser_query(shell->ansi_parser, &key_combo)) {
+        for(size_t i = 0; i < CliShellComponentMAX; i++) { // -V1008
+            CliShellKeyComboSet* set = component_key_combo_sets[i];
+            void* component_context = shell->components[i];
 
-    for(size_t i = 0; i < CliShellComponentMAX; i++) { // -V1008
-        CliShellKeyComboSet* set = component_key_combo_sets[i];
-        void* component_context = shell->components[i];
+            for(size_t j = 0; j < set->count; j++) {
+                if(set->records[j].combo.modifiers == key_combo.modifiers &&
+                set->records[j].combo.key == key_combo.key)
+                    if(set->records[j].action(key_combo, component_context)) return;
+            }
 
-        for(size_t j = 0; j < set->count; j++) {
-            if(set->records[j].combo.modifiers == key_combo.modifiers &&
-               set->records[j].combo.key == key_combo.key)
-                if(set->records[j].action(key_combo, component_context)) return;
+            if(set->fallback)
+                if(set->fallback(key_combo, component_context)) return;
         }
-
-        if(set->fallback)
-            if(set->fallback(key_combo, component_context)) return;
     }
 }
 
@@ -321,13 +319,14 @@ static void cli_shell_data_available(PipeSide* pipe, void* context) {
     // process ANSI escape sequences
     int c = getchar();
     furi_assert(c >= 0);
-    cli_shell_process_parser_result(shell, cli_ansi_parser_feed(shell->ansi_parser, c));
+    cli_ansi_parser_feed_character(shell->ansi_parser, c);
+    cli_shell_process_key_combos(shell);
 }
 
 static void cli_shell_timer_expired(void* context) {
     CliShell* shell = context;
-    cli_shell_process_parser_result(
-        shell, cli_ansi_parser_feed_timeout(shell->ansi_parser));
+    cli_ansi_parser_feed_timeout(shell->ansi_parser);
+    cli_shell_process_key_combos(shell);
 }
 
 // ===========
