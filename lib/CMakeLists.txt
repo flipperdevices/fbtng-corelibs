@@ -1,9 +1,5 @@
-project("mlib")
+include(mlib.cmake)
 
-add_library(${PROJECT_NAME} INTERFACE)
-
-set(INCLUDES
-    ${CMAKE_CURRENT_SOURCE_DIR}/mlib
-)
-
-target_include_directories(${PROJECT_NAME} INTERFACE ${INCLUDES})
+add_subdirectory(cli)
+add_subdirectory(containers)
+add_subdirectory(strint)
