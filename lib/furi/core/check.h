@@ -73,7 +73,10 @@ FURI_NORETURN void __furi_halt_implementation(void);
 #define furi_check(...) \
     M_APPLY(__furi_check, M_DEFAULT_ARGS(2, (__FURI_CHECK_MESSAGE_FLAG), __VA_ARGS__))
 
-/** Only in debug build: Assert condition and crash if assert failed  */
+/** Only in debug build: Assert condition and crash if assert failed
+ *
+ * @warning parameters will NOT be evaluated in non-debug builds.
+ */
 #ifdef FURI_DEBUG
 #define __furi_assert(__e, __m) \
     do {                        \
@@ -82,10 +85,10 @@ FURI_NORETURN void __furi_halt_implementation(void);
         }                       \
     } while(0)
 #else
-#define __furi_assert(__e, __m) \
-    do {                        \
-        ((void)(__e));          \
-        ((void)(__m));          \
+#define __furi_assert(__e, __m)  \
+    do {                         \
+        ((void)sizeof(!!(__e))); \
+        ((void)sizeof(!!(__m))); \
     } while(0)
 #endif
 
