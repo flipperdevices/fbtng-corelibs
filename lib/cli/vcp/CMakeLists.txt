@@ -1,0 +1,15 @@
+project("cli_vcp")
+
+add_library(${PROJECT_NAME} INTERFACE)
+
+set(INCLUDES
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+file(GLOB CLI_VCP_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/*.c"
+)
+
+target_sources(${PROJECT_NAME} INTERFACE ${CLI_VCP_SOURCES})
+
+target_include_directories(${PROJECT_NAME} INTERFACE ${INCLUDES})

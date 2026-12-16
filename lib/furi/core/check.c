@@ -5,8 +5,8 @@
 #include <furi_hal_debug.h>
 #include <furi_hal_interrupt.h>
 #include <furi_hal_power.h>
-#include <furi_hal_nvm.h>
-#include <furi_hal_flash.h>
+#include <furi_hal_handoff.h>
+#include <furi_hal_memory.h>
 
 #include <stdio.h>
 
@@ -165,11 +165,10 @@ FURI_NORETURN void __furi_crash_implementation(void) {
         RESTORE_REGISTERS_AND_HALT_MCU(debug);
     } else {
         uint32_t ptr = (uint32_t)__furi_check_message;
-        if(ptr < (uint32_t)furi_hal_flash_get_base() ||
-           ptr > (uint32_t)furi_hal_flash_get_free_end_address()) {
+        if(!furi_hal_memory_is_address_in_flash((void*)ptr)) {
             ptr = (uint32_t) "Check serial logs";
         }
-        furi_hal_nvm_set_fault_data(ptr);
+        furi_hal_handoff_set_fault_data(ptr);
         furi_log_puts("\r\nRebooting system.\r\n");
         furi_log_puts("\033[0m\r\n");
         furi_hal_power_reset();
