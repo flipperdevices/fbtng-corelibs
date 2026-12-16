@@ -8,5 +8,6 @@ for libname in [
     "bit_lib",
     "datetime",
     "version",
+    "cli",
 ]:
     env.RegisterComponent(f"fwlib_{libname}", env.FindComponentSconscript(libname))
