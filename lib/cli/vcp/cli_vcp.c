@@ -137,7 +137,7 @@ static void cli_vcp_cdc_state_callback(void* context, bool is_connected) {
 
 static void cli_vcp_cdc_ctrl_line_callback(void* context, FuriHalUsbCdcCtrlLine ctrl_lines) {
     CliVcp* cli_vcp = context;
-    if(ctrl_lines & FuriHalUsbCdcCtrlLine_Dtr) {
+    if(ctrl_lines & FuriHalUsbCdcCtrlLineDtr) {
         cli_vcp_signal_event(cli_vcp, CliVcpEventConnected);
     } else {
         cli_vcp_signal_event(cli_vcp, CliVcpEventDisconnected);
