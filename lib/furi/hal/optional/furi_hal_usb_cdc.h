@@ -27,16 +27,16 @@ typedef enum {
     FuriHalUsbCdcStopBits_1,
     FuriHalUsbCdcStopBits_1_5,
     FuriHalUsbCdcStopBits_2,
-    FuriHalUsbCdcStopBits_MAX,
+    FuriHalUsbCdcStopBitsMAX,
 } FuriHalUsbCdcStopBits;
 
 typedef enum {
-    FuriHalUsbCdcParity_None,
-    FuriHalUsbCdcParity_Odd,
-    FuriHalUsbCdcParity_Even,
-    FuriHalUsbCdcParity_Mark,
-    FuriHalUsbCdcParity_Space,
-    FuriHalUsbCdcParity_MAX,
+    FuriHalUsbCdcParityNone,
+    FuriHalUsbCdcParityOdd,
+    FuriHalUsbCdcParityEven,
+    FuriHalUsbCdcParityMark,
+    FuriHalUsbCdcParitySpace,
+    FuriHalUsbCdcParityMAX,
 } FuriHalUsbCdcParity;
 
 typedef enum {
@@ -45,6 +45,7 @@ typedef enum {
     FuriHalUsbCdcDataBits_7,
     FuriHalUsbCdcDataBits_8,
     FuriHalUsbCdcDataBits_16,
+    FuriHalUsbCdcDataBitsMAX,
 } FuriHalUsbCdcDataBits;
 
 typedef struct {
@@ -55,9 +56,9 @@ typedef struct {
 } FuriHalUsbCdcConfig;
 
 typedef enum {
-    FuriHalUsbCdcCtrlLine_Dtr = 1 << 0,
-    FuriHalUsbCdcCtrlLine_Rts = 1 << 1,
-    FuriHalUsbCdcCtrlLine_MAX,
+    FuriHalUsbCdcCtrlLineDtr = 1 << 0,
+    FuriHalUsbCdcCtrlLineRts = 1 << 1,
+    FuriHalUsbCdcCtrlLineMAX,
 } FuriHalUsbCdcCtrlLine;
 
 typedef struct {
