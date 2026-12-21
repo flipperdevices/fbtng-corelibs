@@ -2,7 +2,7 @@
  * @file furi_hal_handoff.h
  * 
  * Pseudo-non-volatile memory HAL API. This memory is not reset when the core is
- * reset, but it does not survive loss of power. It's used for passing small
+ * reset, but it may not survive loss of power. It's used for passing small
  * amounts of data in between firmware reboots.
  * 
  * Furi Core depends on this abstraction layer. The target must define an

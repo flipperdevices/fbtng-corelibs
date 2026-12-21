@@ -240,6 +240,7 @@ static void cli_vcp_event_happened(FuriEventLoopObject* object, void* context) {
             pipe_detach_from_event_loop(cli_vcp->own_pipe);
             pipe_free(cli_vcp->own_pipe);
             cli_vcp->own_pipe = NULL;
+            cli_vcp->is_currently_transmitting = false;
 
             // wait for shell to stop
             cli_shell_join(cli_vcp->shell);
@@ -257,7 +258,7 @@ static void cli_vcp_event_happened(FuriEventLoopObject* object, void* context) {
             FURI_LOG_D(TAG, "Connected");
             cli_vcp->is_connected = true;
             cli_vcp->main_registry = furi_record_open(RECORD_CLI);
-            // start shell thread
+
             PipeSideBundle bundle = pipe_alloc(VCP_BUF_SIZE, 1);
             cli_vcp->own_pipe = bundle.alices_side;
             cli_vcp->shell_pipe = bundle.bobs_side;
@@ -265,7 +266,9 @@ static void cli_vcp_event_happened(FuriEventLoopObject* object, void* context) {
             pipe_set_callback_context(cli_vcp->own_pipe, cli_vcp);
             pipe_set_data_arrived_callback(cli_vcp->own_pipe, cli_vcp_data_from_shell, FuriEventLoopEventFlagEdge);
             pipe_set_space_freed_callback(cli_vcp->own_pipe, cli_vcp_shell_ready, FuriEventLoopEventFlagEdge);
+
             furi_delay_ms(33); // we are too fast, minicom isn't ready yet
+
             cli_vcp->shell = cli_shell_alloc(&vcp_shell_config, NULL, cli_vcp->shell_pipe);
             cli_shell_start(cli_vcp->shell);
         }

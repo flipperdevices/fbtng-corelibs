@@ -6,7 +6,7 @@
 #define MAX_SUPPORTED_SEQUENCE_LEN strlen("\e[255;255~")
 #define MANAGED_TIMEOUT            furi_ms_to_ticks(10)
 
-#define CLI_ANSI_DEBUG
+// #define CLI_ANSI_DEBUG
 
 struct CliAnsiParser {
     char buffer[16];
