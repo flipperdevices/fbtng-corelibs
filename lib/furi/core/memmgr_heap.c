@@ -41,6 +41,7 @@
 #include <stdio.h>
 
 #include <furi_hal_memory.h>
+#include <furi_hal_os.h>
 #include <core/log.h>
 #include <core/common_defines.h>
 
@@ -56,6 +57,55 @@ task.h is included from an application file. */
 #include <task.h>
 
 #undef MPU_WRAPPERS_INCLUDED_FROM_API_FILE
+
+/* Multi-core heap hooks.
+ * Targets with more than one core override these weak definitions in their HAL.
+ * The fallbacks keep the original single-core behaviour.
+ */
+
+/* Heap lock/unlock hooks, can be overridden in target HAL with hardware spinlocks 
+ * or other synchronization primitives.
+ */
+FURI_WEAK void furi_hal_memory_lock(void) {
+}
+FURI_WEAK void furi_hal_memory_unlock(void) {
+}
+
+/* Determines if the current core is the scheduler core. Override it if
+ * the scheduler runs on a specific core of a multi-core system.
+ */
+FURI_WEAK bool furi_hal_os_is_scheduler_core(void) {
+    return true;
+}
+
+static inline void memmgr_heap_suspend_scheduler(void) {
+    if(furi_hal_os_is_scheduler_core()) {
+        vTaskSuspendAll();
+    }
+}
+
+static inline void memmgr_heap_resume_scheduler(void) {
+    if(furi_hal_os_is_scheduler_core()) {
+        (void)xTaskResumeAll();
+    }
+}
+
+static inline FuriThreadId memmgr_heap_get_current_thread_id(void) {
+    if(!furi_hal_os_is_scheduler_core()) {
+        return NULL;
+    }
+    return furi_thread_get_current_id();
+}
+
+static inline void memmgr_heap_lock(void) {
+    memmgr_heap_suspend_scheduler();
+    furi_hal_memory_lock();
+}
+
+static inline void memmgr_heap_unlock(void) {
+    furi_hal_memory_unlock();
+    memmgr_heap_resume_scheduler();
+}
 
 /* Allocation tracking types */
 DICT_DEF2(MemmgrHeapAllocDict, uint32_t, uint32_t) //-V1048
@@ -107,8 +157,7 @@ static void prvHeapInit(void);
 
 /* The size of the structure placed at the beginning of each allocated memory
 block must by correctly byte aligned. */
-static const size_t xHeapStructSize = (sizeof(BlockLink_t) + ((size_t)(portBYTE_ALIGNMENT - 1))) &
-                                      ~((size_t)portBYTE_ALIGNMENT_MASK);
+static const size_t xHeapStructSize = (sizeof(BlockLink_t) + ((size_t)(portBYTE_ALIGNMENT - 1))) & ~((size_t)portBYTE_ALIGNMENT_MASK);
 
 /* Create a couple of list links to mark the start and end of the list. */
 static BlockLink_t xStart, *pxEnd = NULL;
@@ -134,50 +183,56 @@ static void memmgr_heap_init_trace(void) {
 }
 
 void memmgr_heap_enable_thread_trace(FuriThreadId thread_id) {
-    vTaskSuspendAll();
+    bool already_traced = false;
+
+    memmgr_heap_suspend_scheduler();
     {
         memmgr_heap_thread_trace_depth++;
-        furi_check(MemmgrHeapThreadDict_get(memmgr_heap_thread_dict, (uint32_t)thread_id) == NULL);
-        MemmgrHeapAllocDict_t alloc_dict;
-        MemmgrHeapAllocDict_init(alloc_dict);
-        MemmgrHeapThreadDict_set_at(memmgr_heap_thread_dict, (uint32_t)thread_id, alloc_dict);
-        MemmgrHeapAllocDict_clear(alloc_dict);
+        already_traced = MemmgrHeapThreadDict_get(memmgr_heap_thread_dict, (uint32_t)thread_id) != NULL;
+        if(!already_traced) {
+            MemmgrHeapAllocDict_t alloc_dict;
+            MemmgrHeapAllocDict_init(alloc_dict);
+            MemmgrHeapThreadDict_set_at(memmgr_heap_thread_dict, (uint32_t)thread_id, alloc_dict);
+            MemmgrHeapAllocDict_clear(alloc_dict);
+        }
         memmgr_heap_thread_trace_depth--;
     }
-    (void)xTaskResumeAll();
+    memmgr_heap_resume_scheduler();
+
+    furi_check(!already_traced);
 }
 
 void memmgr_heap_disable_thread_trace(FuriThreadId thread_id) {
-    vTaskSuspendAll();
+    bool erased = false;
+
+    memmgr_heap_suspend_scheduler();
     {
         memmgr_heap_thread_trace_depth++;
-        furi_check(MemmgrHeapThreadDict_erase(memmgr_heap_thread_dict, (uint32_t)thread_id));
+        erased = MemmgrHeapThreadDict_erase(memmgr_heap_thread_dict, (uint32_t)thread_id);
         memmgr_heap_thread_trace_depth--;
     }
-    (void)xTaskResumeAll();
+    memmgr_heap_resume_scheduler();
+
+    furi_check(erased);
 }
 
 size_t memmgr_heap_get_thread_memory(FuriThreadId thread_id) {
     size_t leftovers = MEMMGR_HEAP_UNKNOWN;
-    vTaskSuspendAll();
+    memmgr_heap_lock();
     {
         memmgr_heap_thread_trace_depth++;
-        MemmgrHeapAllocDict_t* alloc_dict =
-            MemmgrHeapThreadDict_get(memmgr_heap_thread_dict, (uint32_t)thread_id);
+        MemmgrHeapAllocDict_t* alloc_dict = MemmgrHeapThreadDict_get(memmgr_heap_thread_dict, (uint32_t)thread_id);
         if(alloc_dict) {
             leftovers = 0;
             MemmgrHeapAllocDict_it_t alloc_dict_it;
-            for(MemmgrHeapAllocDict_it(alloc_dict_it, *alloc_dict);
-                !MemmgrHeapAllocDict_end_p(alloc_dict_it);
-                MemmgrHeapAllocDict_next(alloc_dict_it)) {
+            for(MemmgrHeapAllocDict_it(alloc_dict_it, *alloc_dict); !MemmgrHeapAllocDict_end_p(alloc_dict_it); MemmgrHeapAllocDict_next(alloc_dict_it)) {
                 MemmgrHeapAllocDict_itref_t* data = MemmgrHeapAllocDict_ref(alloc_dict_it);
                 if(data->key != 0) {
                     uint8_t* puc = (uint8_t*)data->key;
                     puc -= xHeapStructSize;
                     BlockLink_t* pxLink = (void*)puc;
 
-                    if((pxLink->xBlockSize & xBlockAllocatedBit) != 0 &&
-                       pxLink->pxNextFreeBlock == NULL) {
+                    if((pxLink->xBlockSize & xBlockAllocatedBit) != 0 && pxLink->pxNextFreeBlock == NULL) {
                         leftovers += data->value;
                     }
                 }
@@ -185,17 +240,16 @@ size_t memmgr_heap_get_thread_memory(FuriThreadId thread_id) {
         }
         memmgr_heap_thread_trace_depth--;
     }
-    (void)xTaskResumeAll();
+    memmgr_heap_unlock();
     return leftovers;
 }
 
 #undef traceMALLOC
 static inline void traceMALLOC(void* pointer, size_t size) {
-    FuriThreadId thread_id = furi_thread_get_current_id();
+    FuriThreadId thread_id = memmgr_heap_get_current_thread_id();
     if(thread_id && memmgr_heap_thread_trace_depth == 0) {
         memmgr_heap_thread_trace_depth++;
-        MemmgrHeapAllocDict_t* alloc_dict =
-            MemmgrHeapThreadDict_get(memmgr_heap_thread_dict, (uint32_t)thread_id);
+        MemmgrHeapAllocDict_t* alloc_dict = MemmgrHeapThreadDict_get(memmgr_heap_thread_dict, (uint32_t)thread_id);
         if(alloc_dict) {
             MemmgrHeapAllocDict_set_at(*alloc_dict, (uint32_t)pointer, (uint32_t)size);
         }
@@ -206,11 +260,10 @@ static inline void traceMALLOC(void* pointer, size_t size) {
 #undef traceFREE
 static inline void traceFREE(void* pointer, size_t size) {
     UNUSED(size);
-    FuriThreadId thread_id = furi_thread_get_current_id();
+    FuriThreadId thread_id = memmgr_heap_get_current_thread_id();
     if(thread_id && memmgr_heap_thread_trace_depth == 0) {
         memmgr_heap_thread_trace_depth++;
-        MemmgrHeapAllocDict_t* alloc_dict =
-            MemmgrHeapThreadDict_get(memmgr_heap_thread_dict, (uint32_t)thread_id);
+        MemmgrHeapAllocDict_t* alloc_dict = MemmgrHeapThreadDict_get(memmgr_heap_thread_dict, (uint32_t)thread_id);
         if(alloc_dict) {
             // In some cases thread may want to release memory that was not allocated by it
             const bool res = MemmgrHeapAllocDict_erase(*alloc_dict, (uint32_t)pointer);
@@ -223,7 +276,7 @@ static inline void traceFREE(void* pointer, size_t size) {
 size_t memmgr_heap_get_max_free_block(void) {
     size_t max_free_size = 0;
     BlockLink_t* pxBlock;
-    vTaskSuspendAll();
+    memmgr_heap_lock();
 
     pxBlock = xStart.pxNextFreeBlock;
     while(pxBlock->pxNextFreeBlock != NULL) {
@@ -233,7 +286,7 @@ size_t memmgr_heap_get_max_free_block(void) {
         pxBlock = pxBlock->pxNextFreeBlock;
     }
 
-    xTaskResumeAll();
+    memmgr_heap_unlock();
     return max_free_size;
 }
 
@@ -246,7 +299,7 @@ void memmgr_heap_printf_free_blocks(void) {
     BlockLink_t* pxBlock;
     MemmgrHeapBlockInfo* blocks_info = NULL;
 
-    vTaskSuspendAll();
+    memmgr_heap_lock();
 
     size_t blocks_info_sz = 0;
     pxBlock = xStart.pxNextFreeBlock;
@@ -256,7 +309,11 @@ void memmgr_heap_printf_free_blocks(void) {
     }
     blocks_info_sz++;
 
+    memmgr_heap_unlock();
+
     blocks_info = pvPortMalloc(blocks_info_sz * sizeof(MemmgrHeapBlockInfo));
+
+    memmgr_heap_lock();
     size_t blocks_count = 0;
     pxBlock = xStart.pxNextFreeBlock;
     while((pxBlock->pxNextFreeBlock != NULL) && (blocks_count < blocks_info_sz)) {
@@ -265,8 +322,7 @@ void memmgr_heap_printf_free_blocks(void) {
         pxBlock = pxBlock->pxNextFreeBlock;
         blocks_count++;
     }
-
-    xTaskResumeAll();
+    memmgr_heap_unlock();
 
     for(size_t i = 0; i < blocks_count; i++) {
         printf("A %p S %lu\r\n", (void*)blocks_info[i].addr, (uint32_t)blocks_info[i].size);
@@ -325,7 +381,7 @@ static void print_heap_malloc(void* ptr, size_t size) {
     furi_check(heap_region);
 
     char tmp_str[33];
-    const char* name = furi_thread_get_name(furi_thread_get_current_id());
+    const char* name = furi_thread_get_name(memmgr_heap_get_current_thread_id());
     if(!name) {
         name = "";
     }
@@ -346,7 +402,7 @@ static void print_heap_malloc(void* ptr, size_t size) {
 
 static void print_heap_free(void* ptr) {
     char tmp_str[33];
-    const char* name = furi_thread_get_name(furi_thread_get_current_id());
+    const char* name = furi_thread_get_name(memmgr_heap_get_current_thread_id());
     if(!name) {
         name = "";
     }
@@ -368,33 +424,33 @@ void* pvPortMalloc(size_t xWantedSize) {
     BlockLink_t *pxBlock, *pxPreviousBlock, *pxNewBlockLink;
     void* pvReturn = NULL;
     size_t to_wipe = xWantedSize;
+    bool alignment_ok = true;
+    bool split_alignment_ok = true;
 
     if(FURI_IS_IRQ_MODE()) {
         furi_crash("memmgt in ISR");
     }
 
 #ifdef HEAP_PRINT_DEBUG
+    bool heap_initialized = false;
     BlockLink_t* print_heap_block = NULL;
 #endif
+
+    memmgr_heap_lock();
 
     /* If this is the first call to malloc then the heap will require
         initialisation to setup the list of free blocks. */
     if(pxEnd == NULL) {
 #ifdef HEAP_PRINT_DEBUG
-        print_heap_init();
+        heap_initialized = true;
 #endif
 
-        vTaskSuspendAll();
-        {
-            prvHeapInit();
-            memmgr_heap_init_trace();
-        }
-        (void)xTaskResumeAll();
+        prvHeapInit();
+        memmgr_heap_init_trace();
     } else {
         mtCOVERAGE_TEST_MARKER();
     }
 
-    vTaskSuspendAll();
     {
         /* Check the requested block size is not so large that the top bit is
         set.  The top bit of the block size member of the BlockLink_t structure
@@ -411,7 +467,7 @@ void* pvPortMalloc(size_t xWantedSize) {
                 if((xWantedSize & portBYTE_ALIGNMENT_MASK) != 0x00) {
                     /* Byte alignment required. */
                     xWantedSize += (portBYTE_ALIGNMENT - (xWantedSize & portBYTE_ALIGNMENT_MASK));
-                    configASSERT((xWantedSize & portBYTE_ALIGNMENT_MASK) == 0);
+                    alignment_ok = ((xWantedSize & portBYTE_ALIGNMENT_MASK) == 0);
                 } else {
                     mtCOVERAGE_TEST_MARKER();
                 }
@@ -434,8 +490,7 @@ void* pvPortMalloc(size_t xWantedSize) {
                 if(pxBlock != pxEnd) {
                     /* Return the memory space pointed to - jumping over the
                     BlockLink_t structure at its start. */
-                    pvReturn =
-                        (void*)(((uint8_t*)pxPreviousBlock->pxNextFreeBlock) + xHeapStructSize);
+                    pvReturn = (void*)(((uint8_t*)pxPreviousBlock->pxNextFreeBlock) + xHeapStructSize);
 
                     /* This block is being returned for use so must be taken out
                     of the list of free blocks. */
@@ -449,7 +504,7 @@ void* pvPortMalloc(size_t xWantedSize) {
                         cast is used to prevent byte alignment warnings from the
                         compiler. */
                         pxNewBlockLink = (void*)(((uint8_t*)pxBlock) + xWantedSize);
-                        configASSERT((((size_t)pxNewBlockLink) & portBYTE_ALIGNMENT_MASK) == 0);
+                        split_alignment_ok = ((((size_t)pxNewBlockLink) & portBYTE_ALIGNMENT_MASK) == 0);
 
                         /* Calculate the sizes of two blocks split from the
                         single block. */
@@ -490,13 +545,21 @@ void* pvPortMalloc(size_t xWantedSize) {
 
         traceMALLOC(pvReturn, xWantedSize);
     }
-    (void)xTaskResumeAll();
+    memmgr_heap_unlock();
+
+    configASSERT(alignment_ok);
+    configASSERT(split_alignment_ok);
 
 #ifdef HEAP_PRINT_DEBUG
-    print_heap_malloc(print_heap_block, print_heap_block->xBlockSize & ~xBlockAllocatedBit);
+    if(heap_initialized) {
+        print_heap_init();
+    }
+    if(print_heap_block != NULL) {
+        print_heap_malloc(print_heap_block, print_heap_block->xBlockSize & ~xBlockAllocatedBit);
+    }
 #endif
 
-#if(configUSE_MALLOC_FAILED_HOOK == 1)
+#if (configUSE_MALLOC_FAILED_HOOK == 1)
     {
         if(pvReturn == NULL) {
             extern void vApplicationMallocFailedHook(void);
@@ -511,6 +574,7 @@ void* pvPortMalloc(size_t xWantedSize) {
 
     furi_check(pvReturn, xWantedSize ? "out of memory" : "malloc(0)");
     pvReturn = memset(pvReturn, 0, to_wipe);
+
     return pvReturn;
 }
 /*-----------------------------------------------------------*/
@@ -523,52 +587,54 @@ void vPortFree(void* pv) {
         furi_crash("memmgt in ISR");
     }
 
-    if(pv != NULL) {
-        /* The memory being freed will have an BlockLink_t structure immediately
-        before it. */
-        puc -= xHeapStructSize;
+    if(pv == NULL) {
+#ifdef HEAP_PRINT_DEBUG
+        print_heap_free(pv);
+#endif
+        return;
+    }
 
-        /* This casting is to keep the compiler from issuing warnings. */
-        pxLink = (void*)puc;
+    /* The memory being freed will have an BlockLink_t structure immediately
+    before it. */
+    puc -= xHeapStructSize;
 
-        /* Check the block is actually allocated. */
-        configASSERT((pxLink->xBlockSize & xBlockAllocatedBit) != 0);
-        configASSERT(pxLink->pxNextFreeBlock == NULL);
+    /* This casting is to keep the compiler from issuing warnings. */
+    pxLink = (void*)puc;
 
-        if((pxLink->xBlockSize & xBlockAllocatedBit) != 0) {
-            if(pxLink->pxNextFreeBlock == NULL) {
-                /* The block is being returned to the heap - it is no longer
-                allocated. */
-                pxLink->xBlockSize &= ~xBlockAllocatedBit;
+    /* Check the block is actually allocated.  These checks must stay outside
+     * the heap lock: assertions report through the log, which may block. */
+    configASSERT((pxLink->xBlockSize & xBlockAllocatedBit) != 0);
+    configASSERT(pxLink->pxNextFreeBlock == NULL);
+
+    if((pxLink->xBlockSize & xBlockAllocatedBit) != 0) {
+        if(pxLink->pxNextFreeBlock == NULL) {
+            const size_t block_size = pxLink->xBlockSize & ~xBlockAllocatedBit;
+
+            furi_assert(pv >= heap_region->start);
+            furi_assert(pv < heap_region->start + heap_region->size_bytes);
+            furi_assert(block_size >= xHeapStructSize);
+            furi_assert((block_size - xHeapStructSize) < heap_region->size_bytes);
+
+            /* The block is being returned to the heap - it is no longer
+            allocated. */
+            memmgr_heap_lock();
+            pxLink->xBlockSize = block_size;
+
+            /* Add this block to the list of free blocks. */
+            xFreeBytesRemaining += pxLink->xBlockSize;
+            traceFREE(pv, pxLink->xBlockSize);
+            memset(pv, 0, pxLink->xBlockSize - xHeapStructSize);
+            prvInsertBlockIntoFreeList((BlockLink_t*)pxLink);
+            memmgr_heap_unlock();
 
 #ifdef HEAP_PRINT_DEBUG
-                print_heap_free(pxLink);
+            print_heap_free(pxLink);
 #endif
-
-                vTaskSuspendAll();
-                {
-                    furi_assert(pv >= heap_region->start);
-                    furi_assert(pv < heap_region->start + heap_region->size_bytes);
-                    furi_assert(pxLink->xBlockSize >= xHeapStructSize);
-                    furi_assert((pxLink->xBlockSize - xHeapStructSize) < heap_region->size_bytes);
-
-                    /* Add this block to the list of free blocks. */
-                    xFreeBytesRemaining += pxLink->xBlockSize;
-                    traceFREE(pv, pxLink->xBlockSize);
-                    memset(pv, 0, pxLink->xBlockSize - xHeapStructSize);
-                    prvInsertBlockIntoFreeList((BlockLink_t*)pxLink);
-                }
-                (void)xTaskResumeAll();
-            } else {
-                mtCOVERAGE_TEST_MARKER();
-            }
         } else {
             mtCOVERAGE_TEST_MARKER();
         }
     } else {
-#ifdef HEAP_PRINT_DEBUG
-        print_heap_free(pv);
-#endif
+        mtCOVERAGE_TEST_MARKER();
     }
 }
 /*-----------------------------------------------------------*/
@@ -649,8 +715,7 @@ static void prvInsertBlockIntoFreeList(BlockLink_t* pxBlockToInsert) {
 
     /* Iterate through the list until a block is found that has a higher address
     than the block being inserted. */
-    for(pxIterator = &xStart; pxIterator->pxNextFreeBlock < pxBlockToInsert;
-        pxIterator = pxIterator->pxNextFreeBlock) {
+    for(pxIterator = &xStart; pxIterator->pxNextFreeBlock < pxBlockToInsert; pxIterator = pxIterator->pxNextFreeBlock) {
         /* Nothing to do here, just iterate to the right position. */
     }
 
