@@ -4,6 +4,7 @@
 
 #include <FreeRTOS.h>
 #include <event_groups.h>
+#include <timers.h>
 
 #include "event_loop_link_i.h"
 
@@ -40,6 +41,10 @@ void furi_event_flag_free(FuriEventFlag* instance) {
     free(instance);
 }
 
+static void furi_event_flag_set_pending(void* context, uint32_t flags) {
+    furi_event_flag_set(context, flags);
+}
+
 uint32_t furi_event_flag_set(FuriEventFlag* instance, uint32_t flags) {
     furi_check(instance);
     furi_check((flags & FURI_EVENT_FLAG_INVALID_BITS) == 0U);
@@ -51,8 +56,11 @@ uint32_t furi_event_flag_set(FuriEventFlag* instance, uint32_t flags) {
     FURI_CRITICAL_ENTER();
 
     if(FURI_IS_IRQ_MODE()) {
+        /* xEventGroupSetBitsFromISR only defers the bits to the timer task, so the event loop
+         * must be notified from the pended callback, after the bits are set. */
         yield = pdFALSE;
-        if(xEventGroupSetBitsFromISR(hEventGroup, (EventBits_t)flags, &yield) == pdFAIL) {
+        if(xTimerPendFunctionCallFromISR(
+               furi_event_flag_set_pending, instance, flags, &yield) == pdFAIL) {
             rflags = (uint32_t)FuriFlagErrorResource;
         } else {
             rflags = flags;
@@ -60,10 +68,10 @@ uint32_t furi_event_flag_set(FuriEventFlag* instance, uint32_t flags) {
         }
     } else {
         rflags = xEventGroupSetBits(hEventGroup, (EventBits_t)flags);
-    }
 
-    if(rflags & flags) {
-        furi_event_loop_link_notify(&instance->event_loop_link, FuriEventLoopEventIn);
+        if(rflags & flags) {
+            furi_event_loop_link_notify(&instance->event_loop_link, FuriEventLoopEventIn);
+        }
     }
 
     FURI_CRITICAL_EXIT();
