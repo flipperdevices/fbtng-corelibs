@@ -7,6 +7,8 @@
 #include <FreeRTOS.h>
 #include <task.h>
 
+#include <stdatomic.h>
+
 #define TAG "FuriEventLoop"
 
 /*
@@ -369,11 +371,11 @@ static void furi_event_loop_object_subscribe(
     FuriEventLoopEvent event_noflags = item->event & FuriEventLoopEventMask;
 
     if(event_noflags == FuriEventLoopEventIn) {
-        furi_check(link->item_in == NULL);
-        link->item_in = item;
+        furi_check(atomic_load_explicit(&link->item_in, memory_order_relaxed) == NULL);
+        atomic_store_explicit(&link->item_in, item, memory_order_relaxed);
     } else if(event_noflags == FuriEventLoopEventOut) {
-        furi_check(link->item_out == NULL);
-        link->item_out = item;
+        furi_check(atomic_load_explicit(&link->item_out, memory_order_relaxed) == NULL);
+        atomic_store_explicit(&link->item_out, item, memory_order_relaxed);
     } else {
         furi_crash();
     }
@@ -470,11 +472,11 @@ void furi_event_loop_unsubscribe(FuriEventLoop* instance, FuriEventLoopObject* o
     FuriEventLoopEvent event_noflags = item->event & FuriEventLoopEventMask;
 
     if(event_noflags == FuriEventLoopEventIn) {
-        furi_check(link->item_in == item);
-        link->item_in = NULL;
+        furi_check(atomic_load_explicit(&link->item_in, memory_order_relaxed) == item);
+        atomic_store_explicit(&link->item_in, NULL, memory_order_relaxed);
     } else if(event_noflags == FuriEventLoopEventOut) {
-        furi_check(link->item_out == item);
-        link->item_out = NULL;
+        furi_check(atomic_load_explicit(&link->item_out, memory_order_relaxed) == item);
+        atomic_store_explicit(&link->item_out, NULL, memory_order_relaxed);
     } else {
         furi_crash();
     }
@@ -579,15 +581,22 @@ static bool furi_event_loop_item_is_waiting(FuriEventLoopItem* instance) {
 void furi_event_loop_link_notify(FuriEventLoopLink* instance, FuriEventLoopEvent event) {
     furi_assert(instance);
 
-    FURI_CRITICAL_ENTER();
+    FuriEventLoopItem* _Atomic* item_pointer;
 
     if(event & FuriEventLoopEventIn) {
-        if(instance->item_in) furi_event_loop_item_notify(instance->item_in);
+        item_pointer = &instance->item_in;
     } else if(event & FuriEventLoopEventOut) {
-        if(instance->item_out) furi_event_loop_item_notify(instance->item_out);
+        item_pointer = &instance->item_out;
     } else {
         furi_crash();
     }
 
-    FURI_CRITICAL_EXIT();
+    if(atomic_load_explicit(item_pointer, memory_order_relaxed)) {
+        FURI_CRITICAL_ENTER();
+
+        FuriEventLoopItem* item = atomic_load_explicit(item_pointer, memory_order_relaxed);
+        if(item) furi_event_loop_item_notify(item);
+
+        FURI_CRITICAL_EXIT();
+    }
 }

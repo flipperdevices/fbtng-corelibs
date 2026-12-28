@@ -11,8 +11,8 @@ typedef struct FuriEventLoopItem FuriEventLoopItem;
 /* Link between Event Loop  */
 
 typedef struct {
-    FuriEventLoopItem* item_in;
-    FuriEventLoopItem* item_out;
+    FuriEventLoopItem* _Atomic item_in;
+    FuriEventLoopItem* _Atomic item_out;
 } FuriEventLoopLink;
 
 void furi_event_loop_link_notify(FuriEventLoopLink* instance, FuriEventLoopEvent event);
